@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bachelor Weather Archive</title>
+<style>
+:root{--bg:#fff;--fg:#1a2433;--mut:#6b7686;--line:#dde3ea;--card:#f6f8fa}
+@media(prefers-color-scheme:dark){:root{--bg:#10151c;--fg:#e6ebf1;--mut:#93a0b0;--line:#2a3441;--card:#18202a}}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h1{margin:0 0 4px}.sub{color:var(--mut);margin:0 0 16px}
+[hidden]{display:none!important}
+.bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:16px}
+label{display:flex;gap:6px;align-items:center}
+select,button{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.chart{position:relative;height:380px;margin-bottom:20px}
+#winds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px;margin-bottom:8px}
+#winds .chart{height:310px;margin:0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px}
+.note{color:var(--mut);font-size:13px;margin:0 0 20px}
+.tbl{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+thead th{position:sticky;top:0;background:var(--card)}
+#msg{color:var(--mut)}footer{color:var(--mut);font-size:13px;margin-top:16px}
+</style></head><body><main>
+<h1>Bachelor Weather Archive</h1>
+<p class="sub">Archived hourly data from Mt. Bachelor's on-mountain sensors. Times shown in Pacific.</p>
+<div class="bar">
+  <label>Metric <select id="metric"></select></label>
+  <label>Range <select id="range">
+    <option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option>
+    <option value="30">Last 30 days</option><option value="">All data</option></select></label>
+  <span id="sensors" style="display:flex;gap:12px;flex-wrap:wrap"></span>
+  <button id="csv">Download CSV</button>
+</div>
+<p id="msg"></p>
+<div class="chart" id="single"><canvas id="chart"></canvas></div>
+<div id="winds" hidden></div>
+<p class="note" id="windnote" hidden>Arrows point the way the wind is blowing toward (the reported direction is where it comes from). Calm hours (under 1 mph) have no arrow. Shaded band = gap between average and max speed.</p>
+<div class="tbl"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+<footer>Data from mtbachelor.com. Temperatures in °F, wind speeds in mph, snow depth in inches.<span id="latest"></span></footer>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+const METRICS={temp:"Temperature (°F)",wind:"Wind: avg, max & direction",snow_depth:"Snow depth (in)"};
+const WIND_FIELDS=[["wind_dir_deg"," dir °"],["wind_avg"," avg mph"],["wind_max"," max mph"]];
+const COLORS=["#2b7de9","#e8590c","#2f9e44","#9c36b5","#c92a2a"];
+const CARD=["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+const fmt=new Intl.DateTimeFormat("en-US",{timeZone:"America/Los_Angeles",month:"short",day:"numeric",hour:"numeric"});
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let sensors=[],data=[],charts=[],picked=new Set();
+Object.entries(METRICS).forEach(([k,v])=>$("metric").add(new Option(v,k)));
+
+const DIR=new URLSearchParams(location.search).has("demo")?"data-demo/":"data/";
+let all=null;
+const parseCsv=txt=>{const [h,...L]=txt.trim().split(/\r?\n/),k=h.split(",");
+  return L.filter(Boolean).map(l=>{const c=l.split(","),o={};
+    k.forEach((n,i)=>o[n]=i<2?c[i]:(c[i]===""||c[i]===undefined?null:+c[i]));return o;});};
+async function load(){
+  if(location.protocol==="file:"){
+    $("msg").textContent="Open this page through a local server, not by double-clicking the file. In the project folder run: python -m http.server 8000 --directory docs  then visit http://localhost:8000/";return;}
+  try{
+    if(!all){
+      const [s,c]=await Promise.all([fetch(DIR+"sensors.json"),fetch(DIR+"readings.csv")]);
+      if(!s.ok)throw new Error(s.url+" returned "+s.status);
+      if(!c.ok)throw new Error(c.url+" returned "+c.status);
+      sensors=await s.json();all=parseCsv(await c.text());
+      const last=all.length?all[all.length-1].observed_at:null;
+      $("latest").textContent=last?" Latest archived reading: "+fmt.format(new Date(last))+" PT.":"";
+    }
+  }catch(e){$("msg").textContent="Couldn't load data: "+e.message;console.error(e);return;}
+  const d=$("range").value;
+  data=all.filter(r=>Date.parse(r.observed_at)>=(d?Date.now()-d*864e5:0));
+  if(!data.length&&all.length&&d){$("range").value="";data=all;}  // nothing recent: show everything
+  if(!picked.size){sensors.forEach(s=>picked.add(s.name));drawBoxes();}
+  render();
+}
+function drawBoxes(){
+  $("sensors").innerHTML=sensors.map((s,i)=>`<label><input type="checkbox" value="${esc(s.name)}" checked>
+    <span style="color:${COLORS[i%5]}">●</span> ${esc(s.name)} (${s.elevation_ft}')</label>`).join("");
+  $("sensors").onchange=e=>{e.target.checked?picked.add(e.target.value):picked.delete(e.target.value);render();};
+}
+// Draws a wind-direction arrow above the plot at regular intervals
+const arrows={id:"arrows",afterDraw(c){
+  const {dirs,speeds}=c.options.plugins.arrows,{ctx,chartArea:a,scales:{x}}=c,n=dirs.length;
+  const step=Math.max(1,Math.ceil(n/Math.floor(a.width/24)));
+  ctx.save();ctx.strokeStyle=getComputedStyle(document.body).color;ctx.lineWidth=1.5;
+  for(let i=0;i<n;i+=step){
+    if(dirs[i]==null||!(speeds[i]>=1))continue;
+    ctx.save();ctx.translate(x.getPixelForValue(i),a.top-14);ctx.rotate((dirs[i]+180)*Math.PI/180);
+    ctx.beginPath();ctx.moveTo(0,7);ctx.lineTo(0,-7);ctx.moveTo(-3.5,-2.5);ctx.lineTo(0,-7);ctx.lineTo(3.5,-2.5);ctx.stroke();
+    ctx.restore();}
+  ctx.restore();}};
+
+function render(){
+  const m=$("metric").value,wind=m==="wind",cols=sensors.filter(s=>picked.has(s.name));
+  const times=[...new Set(data.map(r=>r.observed_at))].sort();
+  const row={};data.forEach(r=>row[r.sensor+"|"+r.observed_at]=r);
+  $("msg").textContent=times.length?"":all&&all.length?"No data in this range.":"The archive is empty. Run python archive.py (for fake data: python seed_demo.py, then add ?demo to the URL).";
+  $("single").hidden=wind;$("winds").hidden=$("windnote").hidden=!wind;
+  charts.forEach(c=>c.destroy());charts=[];
+  if(wind)drawWind(cols);else drawLine(m,cols,times,row);
+  drawTable(wind?WIND_FIELDS:[[m,""]],cols,times,row,wind?"":" · "+METRICS[m]);
+}
+function drawLine(m,cols,times,row){
+  const datasets=cols.map(s=>({label:s.name,borderColor:COLORS[sensors.indexOf(s)%5],
+    data:times.map(t=>row[s.name+"|"+t]?.[m]??null),pointRadius:0,borderWidth:2,tension:.2,spanGaps:false}));
+  if(m==="temp")datasets.push({label:"Freezing (32°F)",data:times.map(()=>32),borderColor:"#868e96",borderDash:[6,4],borderWidth:1.5,pointRadius:0});
+  charts.push(new Chart($("chart"),{type:"line",data:{labels:times.map(t=>fmt.format(new Date(t))),datasets},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
+      plugins:{title:{display:true,text:METRICS[m]}},scales:{x:{ticks:{maxTicksLimit:10}}}}}));
+}
+function drawWind(cols){
+  $("winds").innerHTML="";
+  cols.forEach(s=>{
+    const obs=data.filter(r=>r.sensor===s.name);
+    const box=document.createElement("div");box.className="chart";
+    const cv=document.createElement("canvas");box.append(cv);$("winds").append(box);
+    const dirs=obs.map(r=>r.wind_dir_deg),speeds=obs.map(r=>r.wind_avg);
+    charts.push(new Chart(cv,{type:"line",plugins:[arrows],
+      data:{labels:obs.map(r=>fmt.format(new Date(r.observed_at))),datasets:[
+        {label:"Avg speed (mph)",data:speeds,borderColor:"#2b7de9",borderWidth:2,pointRadius:0,tension:.2},
+        {label:"Max speed (mph)",data:obs.map(r=>r.wind_max),borderColor:"#e8590c",backgroundColor:"rgba(232,89,12,.15)",
+         borderWidth:1.5,pointRadius:0,tension:.2,fill:"-1"}]},
+      options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
+        plugins:{title:{display:true,text:`${s.name} (${s.elevation_ft}')`,padding:{bottom:26}},legend:{position:"bottom"},
+          arrows:{dirs,speeds},
+          tooltip:{callbacks:{afterBody:it=>{const d=dirs[it[0].dataIndex];
+            return d==null?"":`Direction: ${d}° (${CARD[Math.round(d/22.5)%16]})`;}}}},
+        scales:{y:{beginAtZero:true,title:{display:true,text:"mph"}},x:{ticks:{maxTicksLimit:8}}}}}));
+  });
+}
+function drawTable(fields,cols,times,row,suffix){
+  $("thead").innerHTML="<tr><th>Time (PT)"+suffix+"</th>"+
+    cols.map(s=>fields.map(f=>`<th>${esc(s.name)}${f[1]}</th>`).join("")).join("")+"</tr>";
+  $("tbody").innerHTML=[...times].reverse().map(t=>"<tr><td>"+fmt.format(new Date(t))+"</td>"+
+    cols.map(s=>fields.map(f=>`<td>${row[s.name+"|"+t]?.[f[0]]??"–"}</td>`).join("")).join("")+"</tr>").join("");
+}
+$("csv").onclick=()=>{
+  const rows=[...document.querySelectorAll("table tr")].map(tr=>[...tr.children].map(c=>`"${c.textContent}"`).join(","));
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([rows.join("\n")],{type:"text/csv"}));
+  a.download=`bachelor-${$("metric").value}.csv`;a.click();
+};
+$("metric").onchange=render;$("range").onchange=load;
+load();
+</script></body></html>

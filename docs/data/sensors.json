@@ -1,0 +1,22 @@
+[
+ {
+  "name": "West Village",
+  "elevation_ft": 6300
+ },
+ {
+  "name": "Sunrise",
+  "elevation_ft": 7300
+ },
+ {
+  "name": "Cloud Chaser",
+  "elevation_ft": 7700
+ },
+ {
+  "name": "Northwest",
+  "elevation_ft": 8000
+ },
+ {
+  "name": "Summit",
+  "elevation_ft": 9065
+ }
+]

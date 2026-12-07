@@ -1,0 +1,4 @@
+docs/data-demo/
+__pycache__/
+*.db
+venv/
