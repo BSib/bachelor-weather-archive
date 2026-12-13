@@ -1,7 +1,7 @@
 name: Archive weather and deploy site
 on:
   schedule:
-    - cron: "17 * * * *"   # hourly, at 17 minutes past
+    - cron: "42 * * * *"   # hourly, at 42 minutes past
   workflow_dispatch:        # lets you run it manually from the Actions tab
 concurrency:
   group: pages
