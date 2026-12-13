@@ -93,6 +93,10 @@ const arrows={id:"arrows",afterDraw(c){
     ctx.restore();}
   ctx.restore();}};
 
+const hourGrid=ts=>{const out=[];if(!ts.length)return out;
+  for(let ms=Date.parse(ts[0]);ms<=Date.parse(ts[ts.length-1]);ms+=36e5)out.push(new Date(ms).toISOString().slice(0,19)+"Z");
+  return out;};
+const iso=a=>c=>{const i=c.dataIndex;return a[i]!=null&&a[i-1]==null&&a[i+1]==null?2.5:0;};
 function render(){
   const m=$("metric").value,wind=m==="wind",cols=sensors.filter(s=>picked.has(s.name));
   const times=[...new Set(data.map(r=>r.observed_at))].sort();
@@ -100,29 +104,30 @@ function render(){
   $("msg").textContent=times.length?"":all&&all.length?"No data in this range.":"The archive is empty. Run python archive.py (for fake data: python seed_demo.py, then add ?demo to the URL).";
   $("single").hidden=wind;$("winds").hidden=$("windnote").hidden=!wind;
   charts.forEach(c=>c.destroy());charts=[];
-  if(wind)drawWind(cols);else drawLine(m,cols,times,row);
+  const grid=hourGrid(times);  // every hour, so missing hours stay visible as breaks
+  if(wind)drawWind(cols,grid,row);else drawLine(m,cols,grid,row);
   drawTable(wind?WIND_FIELDS:[[m,""]],cols,times,row,wind?"":" · "+METRICS[m]);
 }
 function drawLine(m,cols,times,row){
-  const datasets=cols.map(s=>({label:s.name,borderColor:COLORS[sensors.indexOf(s)%5],
-    data:times.map(t=>row[s.name+"|"+t]?.[m]??null),pointRadius:0,borderWidth:2,tension:.2,spanGaps:false}));
+  const datasets=cols.map(s=>{const d=times.map(t=>row[s.name+"|"+t]?.[m]??null),col=COLORS[sensors.indexOf(s)%5];
+    return {label:s.name,borderColor:col,backgroundColor:col,data:d,pointRadius:iso(d),borderWidth:2,tension:.2,spanGaps:false};});
   if(m==="temp")datasets.push({label:"Freezing (32°F)",data:times.map(()=>32),borderColor:"#868e96",borderDash:[6,4],borderWidth:1.5,pointRadius:0});
   charts.push(new Chart($("chart"),{type:"line",data:{labels:times.map(t=>fmt.format(new Date(t))),datasets},
     options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
       plugins:{title:{display:true,text:METRICS[m]}},scales:{x:{ticks:{maxTicksLimit:10}}}}}));
 }
-function drawWind(cols){
+function drawWind(cols,grid,row){
   $("winds").innerHTML="";
   cols.forEach(s=>{
-    const obs=data.filter(r=>r.sensor===s.name);
+    const g=f=>grid.map(t=>row[s.name+"|"+t]?.[f]??null);
+    const dirs=g("wind_dir_deg"),speeds=g("wind_avg"),maxes=g("wind_max");
     const box=document.createElement("div");box.className="chart";
     const cv=document.createElement("canvas");box.append(cv);$("winds").append(box);
-    const dirs=obs.map(r=>r.wind_dir_deg),speeds=obs.map(r=>r.wind_avg);
     charts.push(new Chart(cv,{type:"line",plugins:[arrows],
-      data:{labels:obs.map(r=>fmt.format(new Date(r.observed_at))),datasets:[
-        {label:"Avg speed (mph)",data:speeds,borderColor:"#2b7de9",borderWidth:2,pointRadius:0,tension:.2},
-        {label:"Max speed (mph)",data:obs.map(r=>r.wind_max),borderColor:"#e8590c",backgroundColor:"rgba(232,89,12,.15)",
-         borderWidth:1.5,pointRadius:0,tension:.2,fill:"-1"}]},
+      data:{labels:grid.map(t=>fmt.format(new Date(t))),datasets:[
+        {label:"Avg speed (mph)",data:speeds,borderColor:"#2b7de9",backgroundColor:"#2b7de9",borderWidth:2,pointRadius:iso(speeds),tension:.2},
+        {label:"Max speed (mph)",data:maxes,borderColor:"#e8590c",backgroundColor:"rgba(232,89,12,.15)",pointBackgroundColor:"#e8590c",
+         borderWidth:1.5,pointRadius:iso(maxes),tension:.2,fill:"-1"}]},
       options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
         plugins:{title:{display:true,text:`${s.name} (${s.elevation_ft}')`,padding:{bottom:26}},legend:{position:"bottom"},
           arrows:{dirs,speeds},
